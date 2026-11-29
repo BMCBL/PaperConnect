@@ -161,7 +161,7 @@ impl PageState {
             Ok(changed) => changed,
             Err(error) => {
                 if startup && self.component_available() {
-                    log_warn!("PaperConnect 后台检查原生组件失败：{}", error.message);
+                    log_warn!(module: "updates", "PaperConnect 后台检查原生组件失败：{}", error.message);
                 } else {
                     self.report_update_failure(error);
                 }
@@ -172,19 +172,19 @@ impl PageState {
 
     fn report_update_failure(&mut self, error: PluginError) {
         self.message.clear();
-        self.report_problem(error.message);
+        self.report_problem("updates", error.message);
     }
 
     fn report_local_component(&mut self, error: &PluginError) {
         if matches!(self.connection, Connection::Ready(_)) || self.command_pending() {
-            log_warn!("PaperConnect 原生组件预检失败：{}", error.message);
+            log_warn!(module: "updates", "PaperConnect 原生组件预检失败：{}", error.message);
             return;
         }
         self.component_load_failed |= is_component_load_error(error);
         if self.component_load_failed {
-            self.report_problem(format!("原生组件无法加载：{}", error.message));
+            self.report_problem("updates", format!("原生组件无法加载：{}", error.message));
         } else {
-            log_warn!("PaperConnect 原生组件预检失败：{}", error.message);
+            log_warn!(module: "updates", "PaperConnect 原生组件预检失败：{}", error.message);
         }
     }
 
@@ -194,7 +194,9 @@ impl PageState {
                 let result = ready(job);
                 if self.config.module_digest() == Some(digest.as_str()) {
                     match result {
-                        Ok(_) => log_info("PaperConnect 原生组件已通过本地校验"),
+                        Ok(_) => {
+                            log_info!(module: "updates", "PaperConnect 原生组件已通过本地校验");
+                        }
                         Err(error) => self.report_local_component(&error),
                     }
                 }
@@ -321,7 +323,7 @@ impl PageState {
             if !self.command_pending() {
                 self.message.clear();
             }
-            log_info!("PaperConnect 原生组件 v{} 可安装", component.version);
+            log_info!(module: "updates", "PaperConnect 原生组件 v{} 可安装", component.version);
             self.update = Update::Available(component);
         }
         Ok(())

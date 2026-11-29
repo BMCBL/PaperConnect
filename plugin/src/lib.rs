@@ -84,7 +84,7 @@ impl PageState {
             Command::CheckNat => "检测 NAT 类型",
             Command::Snapshot => "刷新会话",
         };
-        log_info!("PaperConnect {operation}开始");
+        log_info!(module: "session", "PaperConnect {operation}开始");
         match self.connection {
             Connection::Ready(instance) => {
                 self.submit = Some(send(instance, &command)?);
@@ -94,7 +94,7 @@ impl PageState {
                     .config
                     .module_digest()
                     .ok_or_else(|| plugin_error("native-component", page::NATIVE_SETUP))?;
-                log_info("PaperConnect 正在加载原生组件");
+                log_info!(module: "native", "PaperConnect 正在加载原生组件");
                 self.connection = Connection::Loading(
                     native::load(digest).map_err(|error| stage_error("加载原生组件", error))?,
                 );
@@ -123,7 +123,7 @@ impl PageState {
                         return Err(stage_error("加载原生组件", error));
                     }
                 };
-                log_info("PaperConnect 原生组件已加载，正在创建会话");
+                log_info!(module: "native", "PaperConnect 原生组件已加载，正在创建会话");
                 Connection::Creating(module, start_instance(module)?)
             }
             Connection::Creating(module, job) if job.is_ready(event) => {
@@ -135,7 +135,7 @@ impl PageState {
                         return Err(stage_error("创建原生会话", error));
                     }
                 };
-                log_info("PaperConnect 原生会话已就绪");
+                log_info!(module: "native", "PaperConnect 原生会话已就绪");
                 Connection::Ready(instance)
             }
             other => other,
@@ -150,6 +150,7 @@ impl PageState {
                 .map_err(|error| stage_error("提交原生命令", error))?;
             self.request = Some(id);
             log_info!(
+                module: "session",
                 "PaperConnect {}已提交，请求 #{}",
                 self.operation.unwrap_or("同步会话"),
                 id.0
@@ -202,7 +203,7 @@ impl PageState {
                     self.finish_command(request, CommandOutcome::Cancelled);
                 }
                 Event::Ports { ports } => {
-                    log_info!("PaperConnect 本机游戏 UDP 端口：{ports:?}");
+                    log_info!(module: "session", "PaperConnect 本机游戏 UDP 端口：{ports:?}");
                     self.ports = Some(ports);
                 }
                 Event::Snapshot { snapshot } => {
@@ -223,7 +224,10 @@ impl PageState {
                                 && let Err(error) =
                                     bmcbl_plugin_api::write_clipboard_text(&room.code)
                             {
-                                self.report_problem(stage_error("复制联机码", error).message);
+                                self.report_problem(
+                                    "session",
+                                    stage_error("复制联机码", error).message,
+                                );
                             }
                         }
                     } else {
@@ -252,11 +256,11 @@ impl PageState {
                         }
                     }
                 }
-                Event::NetworkError { message } => self.report_problem(message),
+                Event::NetworkError { message } => self.report_problem("session", message),
             }
         }
         if gap && let Connection::Ready(instance) = self.connection {
-            log_warn("PaperConnect 原生事件存在缺口，正在同步会话");
+            log_warn!(module: "session", "PaperConnect 原生事件存在缺口，正在同步会话");
             self.request = None;
             self.submit = Some(send(instance, &Command::Snapshot)?);
         }
@@ -272,8 +276,8 @@ impl PageState {
         self.activity.push_back(message.into());
     }
 
-    fn report_problem(&mut self, message: String) {
-        log_warn!("PaperConnect {message}");
+    fn report_problem(&mut self, module: &str, message: String) {
+        log_warn!(module: module, "PaperConnect {message}");
         self.record_activity(message.clone());
         self.problem = Some(message);
     }
@@ -285,13 +289,13 @@ impl PageState {
             let operation = self.operation.take().unwrap_or("同步会话");
             match outcome {
                 CommandOutcome::Completed => {
-                    log_info!("PaperConnect {operation}已完成，请求 #{request}");
+                    log_info!(module: "session", "PaperConnect {operation}已完成，请求 #{request}");
                 }
                 CommandOutcome::Failed(message) => {
-                    self.report_problem(format!("{operation}失败：{message}"));
+                    self.report_problem("session", format!("{operation}失败：{message}"));
                 }
                 CommandOutcome::Cancelled => {
-                    log_info!("PaperConnect {operation}已取消，请求 #{request}");
+                    log_info!(module: "session", "PaperConnect {operation}已取消，请求 #{request}");
                     self.message = format!("{operation}已取消。");
                 }
             }
@@ -502,7 +506,7 @@ impl Plugin for PaperConnect {
                     if !state.command_pending() {
                         state.operation = None;
                     }
-                    state.report_problem(error.message);
+                    state.report_problem("session", error.message);
                     true
                 }
             }
