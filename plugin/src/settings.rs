@@ -2,7 +2,7 @@ use bmcbl_plugin_api::ActionEvent;
 use bmcbl_plugin_api::prelude::*;
 
 use super::Config;
-use super::page::{detail, label, page_body, section, text};
+use super::page::{detail, label, page_body, row, text};
 
 pub(super) const PAGE_ID: &str = "room-settings";
 
@@ -28,7 +28,7 @@ impl From<&Config> for Settings {
 }
 
 impl Settings {
-    pub(super) fn handle_action(&mut self, action: &ActionEvent, config: &mut Config) {
+    pub(super) fn handle_action(&mut self, action: &ActionEvent, config: &mut Config) -> bool {
         let value = action.value.as_deref().unwrap_or_default();
         match action.action_id.as_str() {
             "player-name" | "player-name-submit" => self.player_name = value.to_owned(),
@@ -37,11 +37,11 @@ impl Settings {
             "disable-p2p" => self.disable_p2p = value == "true",
             "save" => {
                 self.status = Some(self.save(config).map_err(|error| error.message));
-                return;
+                return true;
             }
-            _ => return,
+            _ => return false,
         }
-        self.status = None;
+        self.status.take().is_some() || action.action_id == "disable-p2p"
     }
 
     fn save(&self, config: &mut Config) -> PluginResult<()> {
@@ -66,49 +66,24 @@ impl Settings {
     pub(super) fn render(&self, config: &Config) -> ViewTree {
         // GPUI retains the edits in its inputs. Use the saved values as seeds so an
         // asynchronous render cannot send an earlier keystroke back to a focused input.
-        let mut body = page_body()
-            .child(detail("设置将在下次创建或加入房间时生效。"))
-            .child(
-                section("房间参数")
-                    .child(label("玩家名"))
-                    .child(View::input(
-                        &config.player_name,
-                        "留空时自动生成",
-                        "player-name",
-                    ))
-                    .child(label("本机游戏端口"))
-                    .child(View::input(
-                        format_port(config.game_port),
-                        "留空时自动探测",
-                        "game-port",
-                    )),
-            )
-            .child(View::node(ViewNode::Separator))
-            .child(
-                section("网络")
-                    .child(label("引导节点"))
-                    .child(View::input(
-                        &config.bootstrap_peers,
-                        "留空时使用公共节点",
-                        "bootstrap-peers",
-                    ))
-                    .child(View::toggle("禁用 P2P", self.disable_p2p, "disable-p2p")),
-            )
-            .child(View::node(ViewNode::Separator))
-            .child(
-                View::row()
-                    .padding(0)
-                    .full_width()
-                    .align(Align::Center)
-                    .child(View::button("保存设置", "save")),
-            );
-        if let Some(status) = &self.status {
-            body = body.child(match status {
-                Ok(()) => detail("已保存。"),
-                Err(message) => text(message, ThemeToken::Danger, false, true),
-            });
-        }
-        body.finish()
+        let mut actions = row().full_width();
+        actions = actions.child(match &self.status {
+            Some(Err(message)) => text(message, ThemeToken::Danger, false, true),
+            Some(Ok(())) => detail("已保存，下次联机时生效。"),
+            None => detail("下次联机时生效。"),
+        });
+        let field = |caption, input| page_body().gap(6).child(label(caption)).child(input).finish_view();
+        page_body().gap(24)
+            .child(bmcbl_plugin_api::form_group("本机设置", [
+                field("玩家名", View::input(&config.player_name, "留空时自动生成", "player-name")),
+                field("本机游戏端口", View::input(format_port(config.game_port), "留空时自动检测", "game-port")),
+            ]))
+            .child(bmcbl_plugin_api::form_group("网络设置", [
+                field("引导节点", View::input(&config.bootstrap_peers, "留空时使用公共节点", "bootstrap-peers")),
+                View::toggle("禁用 P2P", self.disable_p2p, "disable-p2p"),
+            ]))
+            .child(actions.child(View::button("保存设置", "save")))
+            .finish()
     }
 }
 
@@ -148,5 +123,31 @@ mod tests {
         assert_eq!(game_port(" ").unwrap(), 0);
         assert_eq!(game_port(" 19133 ").unwrap(), 19133);
         assert_eq!(config.game_port, 19132);
+    }
+
+    #[test]
+    fn invalid_port_preserves_config_and_editing_clears_stale_status() {
+        let mut saved = Config {
+            game_port: 19132,
+            ..Default::default()
+        };
+        let mut draft = Settings::from(&saved);
+        let mut change = |id: &str, value: &str| {
+            let changed = draft.handle_action(
+                &ActionEvent {
+                    action_id: id.into(),
+                    value: Some(value.into()),
+                },
+                &mut saved,
+            );
+            (changed, matches!(draft.status, Some(Err(_))))
+        };
+        assert_eq!(change("game-port", "65536"), (false, false));
+        assert_eq!(change("save", ""), (true, true));
+        assert_eq!(change("game-port", "1025"), (true, false));
+        assert_eq!(change("disable-p2p", "true"), (true, false));
+        assert!(draft.disable_p2p);
+        assert_eq!(saved.game_port, 19132);
+        assert!(!saved.disable_p2p);
     }
 }

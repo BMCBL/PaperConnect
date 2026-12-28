@@ -49,16 +49,10 @@ pub(super) enum CheckMode {
 }
 
 pub(super) struct Component {
-    version: Version,
+    pub(super) version: Version,
     url: String,
     sha256: String,
     verified: Option<VerifiedDownload>,
-}
-
-impl Component {
-    pub(super) fn version(&self) -> &Version {
-        &self.version
-    }
 }
 
 #[derive(Deserialize)]
@@ -150,13 +144,18 @@ impl PageState {
     }
 
     pub(super) fn advance_update(&mut self, event: &PluginEvent) -> bool {
-        let startup = match &self.update {
-            Update::Local { .. } => true,
-            Update::Platform { mode, .. } | Update::Release { mode, .. } => {
-                *mode == CheckMode::Startup
-            }
-            _ => false,
-        };
+        let startup = matches!(
+            self.update,
+            Update::Local { .. }
+                | Update::Platform {
+                    mode: CheckMode::Startup,
+                    ..
+                }
+                | Update::Release {
+                    mode: CheckMode::Startup,
+                    ..
+                }
+        );
         match self.advance_update_job(event) {
             Ok(changed) => changed,
             Err(error) => {
@@ -222,29 +221,17 @@ impl PageState {
                 registry,
                 job,
             } if job.is_ready(event) => {
+                let result = ready(job);
                 let component = if registry {
-                    match ready(job).and_then(|text| registry_component(&text, &platform)) {
-                        Ok(component)
-                            if Version::parse(env!("CARGO_PKG_VERSION"))
-                                .is_ok_and(|package| component.version >= package) =>
-                        {
-                            component
-                        }
-                        Ok(_) => {
-                            self.fallback_release(
-                                mode,
-                                platform,
-                                "registry release predates the plugin",
-                            )?;
-                            return Ok(true);
-                        }
+                    match result.and_then(|text| registry_component(&text, &platform)) {
+                        Ok(component) => component,
                         Err(error) => {
                             self.fallback_release(mode, platform, &error.message)?;
                             return Ok(true);
                         }
                     }
                 } else {
-                    release_component(ready(job), &platform)?
+                    release_component(result, &platform)?
                 };
                 self.apply_release(mode, component)?;
             }
@@ -402,83 +389,80 @@ fn index_unavailable(error: PluginError) -> PluginError {
 
 fn bundled_component(index: &str, platform: &Platform) -> Option<Component> {
     let component = component_for_platform(index, platform).ok()?;
-    let version = Version::parse(env!("CARGO_PKG_VERSION")).ok()?;
-    (component.version == version && component.verified.is_some()).then_some(component)
+    (component.version == package_version() && component.verified.is_some()).then_some(component)
 }
 
-fn component_for_platform(text: &str, platform: &Platform) -> PluginResult<Component> {
-    let release: Release = serde_json::from_str(text)
-        .map_err(|error| plugin_error("native-release", error.to_string()))?;
-    let version = release
-        .tag_name
-        .strip_prefix('v')
-        .and_then(|tag| Version::parse(tag).ok())
-        .filter(|version| version.pre.is_empty() && version.build.is_empty())
-        .ok_or_else(|| {
-            plugin_error(
-                "native-version",
-                "发布标签必须使用稳定的 vMAJOR.MINOR.PATCH 格式。",
-            )
-        })?;
-    let supported = matches!(platform.arch.as_str(), "x86_64" | "aarch64");
+fn package_version() -> Version {
+    Version::parse(env!("CARGO_PKG_VERSION")).expect("Cargo package version")
+}
+
+fn stable(value: &str) -> PluginResult<Version> {
+    Version::parse(value)
+        .ok()
+        .filter(|v| v.pre.is_empty() && v.build.is_empty())
+        .ok_or_else(|| plugin_error("native-version", "原生组件必须使用稳定版本。"))
+}
+
+fn filename(platform: &Platform) -> PluginResult<String> {
     let extension = match (
         platform.os.as_str(),
         platform.environment.as_str(),
-        supported,
+        platform.arch.as_str(),
     ) {
-        ("windows", "msvc", true) => "dll",
-        ("linux", "gnu", true) => "so",
+        ("windows", "msvc", "x86_64" | "aarch64") => "dll",
+        ("linux", "gnu", "x86_64" | "aarch64") => "so",
         _ => {
             return Err(plugin_error(
                 "native-platform",
                 format!(
                     "当前平台 {} {} {} 没有可用的原生组件。",
-                    platform.os, platform.arch, platform.environment,
+                    platform.os, platform.arch, platform.environment
                 ),
             ));
         }
     };
-    let name = format!(
+    Ok(format!(
         "paperconnect-native-abi{}-{}-{}-{}.{extension}",
         native::abi::MAJOR,
         platform.os,
         platform.arch,
         platform.environment
-    );
+    ))
+}
+
+const MAX_SIZE: u64 = 256 * 1024 * 1024;
+
+fn component_for_platform(text: &str, platform: &Platform) -> PluginResult<Component> {
+    let release: Release = serde_json::from_str(text)
+        .map_err(|error| plugin_error("native-release", error.to_string()))?;
+    let version = stable(release.tag_name.strip_prefix('v').unwrap_or_default())?;
+    let filename = filename(platform)?;
     let missing = || {
         plugin_error(
             "native-asset",
-            format!("发布 {version} 尚无已校验的 {name}。"),
+            format!("发布 {version} 尚无已校验的 {filename}。"),
         )
     };
     let asset = release
         .assets
         .into_iter()
-        .find(|asset| asset.name == name)
+        .find(|a| a.name == filename)
         .ok_or_else(missing)?;
     let sha256 = asset
         .digest
         .as_deref()
-        .and_then(|digest| digest.strip_prefix("sha256:"))
-        .filter(|sha| valid_digest(sha))
+        .and_then(|s| s.strip_prefix("sha256:"))
+        .filter(|s| valid_digest(s))
         .ok_or_else(missing)?
         .to_owned();
-    let url = format!("{RELEASE_DOWNLOAD}/v{version}/{name}");
-    let verified = asset
+    if asset
         .size
-        .filter(|size| (1..=256 * 1024 * 1024).contains(size))
-        .map(|size| VerifiedDownload {
-            urls: vec![url.clone()],
-            filename: name,
-            sha256: sha256.clone(),
-            size,
-        });
-    Ok(Component {
-        version,
-        url,
-        sha256,
-        verified,
-    })
+        .is_some_and(|size| !(1..=MAX_SIZE).contains(&size))
+    {
+        return Err(missing());
+    }
+    // Legacy releases lack size; their digest is still verified by native::download.
+    component(version, filename, sha256, asset.size, None)
 }
 
 fn registry_component(text: &str, platform: &Platform) -> PluginResult<Component> {
@@ -491,22 +475,14 @@ fn registry_component(text: &str, platform: &Platform) -> PluginResult<Component
     {
         return Err(invalid());
     }
-    let version = Version::parse(&release.version)
-        .ok()
-        .filter(|version| version.pre.is_empty() && version.build.is_empty())
-        .ok_or_else(invalid)?;
-    let extension = match (platform.os.as_str(), platform.environment.as_str()) {
-        ("windows", "msvc") => "dll",
-        ("linux", "gnu") => "so",
-        _ => return Err(invalid()),
-    };
-    let filename = format!(
-        "paperconnect-native-abi{}-{}-{}-{}.{extension}",
-        native::abi::MAJOR,
-        platform.os,
-        platform.arch,
-        platform.environment
-    );
+    let version = stable(&release.version)?;
+    if version < package_version() {
+        return Err(plugin_error(
+            "native-version",
+            "插件目录中的原生组件版本过旧。",
+        ));
+    }
+    let filename = filename(platform)?;
     let asset = release
         .native_assets
         .into_iter()
@@ -517,37 +493,59 @@ fn registry_component(text: &str, platform: &Platform) -> PluginResult<Component
                 && asset.environment == platform.environment
                 && asset.filename == filename
                 && valid_digest(&asset.sha256)
-                && (1..=256 * 1024 * 1024).contains(&asset.size)
+                && (1..=MAX_SIZE).contains(&asset.size)
         })
         .ok_or_else(invalid)?;
+    component(
+        version,
+        filename,
+        asset.sha256,
+        Some(asset.size),
+        Some(asset.sources),
+    )
+}
+
+fn component(
+    version: Version,
+    filename: String,
+    sha256: String,
+    size: Option<u64>,
+    sources: Option<Vec<RegistrySource>>,
+) -> PluginResult<Component> {
     let url = format!("{RELEASE_DOWNLOAD}/v{version}/{filename}");
-    let path = format!(
-        "/downloads/official/paperconnect/{}.{extension}",
-        asset.sha256
-    );
-    let mut urls = Vec::new();
-    for source in asset.sources {
-        match source {
-            RegistrySource::Edgeone { path: source } if source == path => {
-                urls.push(format!("{REGISTRY_ORIGIN}{path}"));
-            }
-            RegistrySource::Github { url: source } if source == url => urls.push(source),
-            _ => {}
+    let mut urls = Vec::with_capacity(2);
+    if let Some(sources) = sources {
+        if !sources
+            .iter()
+            .any(|s| matches!(s, RegistrySource::Github { url: source } if *source == url))
+        {
+            return Err(plugin_error(
+                "native-release",
+                "插件目录缺少对应的 GitHub 发布。",
+            ));
+        }
+        let extension = filename.rsplit('.').next().expect("native extension");
+        let path = format!("/downloads/official/paperconnect/{sha256}.{extension}");
+        if sources
+            .iter()
+            .any(|s| matches!(s, RegistrySource::Edgeone { path: source } if *source == path))
+        {
+            urls.push(format!("{REGISTRY_ORIGIN}{path}"));
         }
     }
-    if !urls.contains(&url) {
-        return Err(invalid());
-    }
-    let verified = Some(VerifiedDownload {
-        urls,
-        filename,
-        sha256: asset.sha256.clone(),
-        size: asset.size,
+    let verified = size.map(|size| {
+        urls.push(url.clone());
+        VerifiedDownload {
+            urls,
+            filename,
+            sha256: sha256.clone(),
+            size,
+        }
     });
     Ok(Component {
         version,
         url,
-        sha256: asset.sha256,
+        sha256,
         verified,
     })
 }

@@ -44,17 +44,21 @@ pub(super) fn nodes(state: &PageState) -> View {
         } else {
             &peer.hostname
         };
-        let latency = peer
+        let mut status = peer
             .latency_ms
             .map_or_else(|| "延迟未知".into(), |ms| format!("{ms} ms"));
-        let transport = peer
-            .relay
-            .as_deref()
-            .map(|relay| format!("经由 {relay} 中转"))
-            .or_else(|| peer.protocol.clone());
-        let status =
-            transport.map_or_else(|| latency.clone(), |route| format!("{latency} · {route}"));
+        if let Some(relay) = &peer.relay {
+            status.push_str(" · 经由 ");
+            status.push_str(relay);
+            status.push_str(" 中转");
+        } else if let Some(protocol) = &peer.protocol {
+            status.push_str(" · ");
+            status.push_str(protocol);
+        }
         peers = peers.child(session_field(name, &status));
+    }
+    if state.snapshot.peers.len() > 32 {
+        peers = peers.child(detail("显示前 32 个节点。"));
     }
     let mut body = page_body().gap(6).child(peers);
     if state.snapshot.room.is_some() {
@@ -75,6 +79,12 @@ fn players(state: &PageState) -> View {
     }
     for player in state.snapshot.players.iter().take(32) {
         players = players.child(label(player));
+    }
+    if state.snapshot.players.len() > 32 {
+        players = players.child(detail(format!(
+            "共 {} 位成员，显示前 32 位。",
+            state.snapshot.players.len()
+        )));
     }
     players.finish_view()
 }

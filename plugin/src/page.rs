@@ -13,32 +13,41 @@ pub(super) fn render(state: &PageState) -> ViewTree {
     }
 
     let busy = state.command_pending();
-    let mut page = page_body()
-        .child(room_controls(state, busy))
-        .child(session(state, busy))
-        .child(network_nodes(state));
+    let mut page = page_body().gap(24)
+        .child(bmcbl_plugin_api::form_group("房间", [room_controls(state, busy)]))
+        .child(bmcbl_plugin_api::form_group("连接详情", [session(state, busy), network_nodes(state)]));
     if let Some(recent) = activity(state) {
-        page = page.child(recent);
+        page = page.child(bmcbl_plugin_api::form_group("最近活动", [recent]));
     }
     page.finish()
 }
 
 fn room_controls(state: &PageState, busy: bool) -> View {
-    let mut body = panel().child(heading("users", "多人联机"));
+    let room = state.snapshot.room.as_ref();
+    let title = match room {
+        Some(room) if room.is_host => "我的房间",
+        Some(_) => "已加入房间",
+        None => "与好友联机",
+    };
+    let mut body = page_body().child(label(title));
     if let Some(status) = feedback(state) {
         body = body.child(status);
     }
-    if let Some(room) = state.snapshot.room.as_ref() {
+    if let Some(room) = room {
         body = body.child(connected(room, busy));
     } else if !busy {
         body = body
-            .child(create_room())
-            .child(View::node(ViewNode::Separator))
+            .child(
+                row()
+                    .full_width()
+                    .child(detail("先进入游戏世界，并开启多人游戏和局域网可见。"))
+                    .child(View::secondary_button("创建房间", "host")),
+            )
             .child(join_form(state));
     }
     if busy {
         body = body.child(pending_action(state));
-    } else if state.snapshot.room.is_none() {
+    } else if room.is_none() {
         body = body.child(lobby_actions(state));
     }
     body.finish_view()
@@ -63,30 +72,16 @@ fn pending_action(state: &PageState) -> View {
 }
 
 fn component_setup(state: &PageState) -> ViewTree {
-    let mut setup = panel()
-        .child(heading("plug", "下载原生组件"))
+    let mut setup = page_body()
+        .child(label("联机组件"))
         .child(detail(NATIVE_SETUP));
     if let Some(status) = feedback(state) {
         setup = setup.child(status);
     }
-    match &state.update {
-        Update::Idle => {
-            let label = if state.component_load_failed {
-                "重新下载"
-            } else {
-                "下载并安装"
-            };
-            setup = setup.child(View::button(label, "install"));
-        }
-        Update::Available(update) => {
-            setup = setup.child(View::button(
-                format!("安装 v{}", update.version()),
-                "install",
-            ));
-        }
-        _ => {}
+    if let Some(button) = update_action(state, true) {
+        setup = setup.child(button);
     }
-    setup.finish()
+    page_body().child(bmcbl_plugin_api::form_group("组件设置", [setup.into()])).finish()
 }
 
 fn feedback(state: &PageState) -> Option<View> {
@@ -96,59 +91,42 @@ fn feedback(state: &PageState) -> Option<View> {
     (!state.message.is_empty()).then(|| detail(&state.message))
 }
 
-fn create_room() -> View {
+fn join_form(state: &PageState) -> Container {
     row()
         .full_width()
-        .child(
-            section("创建我的房间")
-                .gap(4)
-                .child(detail("先在游戏中进入世界，并开启多人游戏和局域网可见。")),
-        )
-        .child(compact_action("创建房间", "host", ThemeToken::Accent))
-        .finish_view()
-}
-
-fn join_form(state: &PageState) -> View {
-    section("加入好友房间")
-        .gap(4)
-        .child(
-            row()
-                .full_width()
-                .child(View::node(ViewNode::Input(InputNode {
-                    value: state.room_code.clone(),
-                    placeholder: "P/NNNN-NNNN-SSSS-SSSS".into(),
-                    action_id: "room-code".into(),
-                    action_value: None,
-                    style: ViewStyle {
-                        text_size: TextSizeToken::Small,
-                        full_width: true,
-                        ..default_style()
-                    },
-                })))
-                .child(flat_action("粘贴", "paste"))
-                .child(compact_action("加入", "join", ThemeToken::Accent)),
-        )
-        .finish_view()
+        .child(ViewNode::Input(InputNode {
+            value: state.room_code.clone(),
+            placeholder: "输入好友的联机码".into(),
+            action_id: "room-code".into(),
+            action_value: None,
+            style: ViewStyle {
+                text_size: TextSizeToken::Small,
+                full_width: true,
+                ..default_style()
+            },
+        }))
+        .child(flat_action("粘贴", "paste"))
+        .child(compact_action("加入房间", "join", ThemeToken::Accent))
 }
 
 fn connected(room: &Room, busy: bool) -> View {
-    let label = if room.is_host {
-        "分享联机码"
-    } else {
-        "房间码"
-    };
-    let mut room_view = section(label).child(View::text(room.code.clone())).child(
-        if room.discovery_port_occupied {
-            text(
-                "本机发现端口被占用，释放端口后请重试。",
-                ThemeToken::Danger,
-                false,
-                true,
-            )
-        } else {
-            detail("已连接，可进入 Minecraft。")
-        },
-    );
+    let mut room_view =
+        page_body()
+            .child(View::text(&room.code))
+            .child(if room.discovery_port_occupied {
+                text(
+                    "本机发现端口被占用，释放端口后请重试。",
+                    ThemeToken::Danger,
+                    false,
+                    true,
+                )
+            } else {
+                detail(if room.is_host {
+                    "将联机码发给好友，即可邀请对方加入。"
+                } else {
+                    "请在游戏的局域网列表中进入世界。"
+                })
+            });
     let mut actions = row().child(compact_action("复制联机码", "copy", ThemeToken::Accent));
     if !busy {
         if room.discovery_port_occupied {
@@ -162,19 +140,20 @@ fn connected(room: &Room, busy: bool) -> View {
 
 fn lobby_actions(state: &PageState) -> View {
     let mut actions = row().child(flat_action("联机设置", "settings"));
-    match &state.update {
-        Update::Idle => {
-            actions = actions.child(flat_action("检查组件更新", "check-update"));
-        }
-        Update::Available(update) => {
-            actions = actions.child(View::button(
-                format!("安装 v{}", update.version()),
-                "install",
-            ));
-        }
-        _ => {}
+    if let Some(button) = update_action(state, false) {
+        actions = actions.child(button);
     }
     actions.finish_view()
+}
+
+fn update_action(state: &PageState, setup: bool) -> Option<View> {
+    Some(match &state.update {
+        Update::Available(update) => View::button(format!("安装 v{}", update.version), "install"),
+        Update::Idle if !setup => flat_action("检查组件更新", "check-update"),
+        Update::Idle if state.component_load_failed => View::button("重新下载", "install"),
+        Update::Idle => View::button("下载并安装", "install"),
+        _ => return None,
+    })
 }
 
 fn activity(state: &PageState) -> Option<View> {
@@ -186,7 +165,9 @@ fn activity(state: &PageState) -> Option<View> {
         .take(3)
         .peekable();
     recent.peek()?;
-    let mut body = panel().gap(4).child(section_title("activity", "最近活动"));
+    let mut body = page_body()
+        .gap(6)
+;
     for line in recent {
         body = body.child(detail(line));
     }
@@ -194,49 +175,44 @@ fn activity(state: &PageState) -> Option<View> {
 }
 
 fn session(state: &PageState, busy: bool) -> View {
-    let room = state.snapshot.room.as_ref();
-    let ip = room.and_then(|room| room.virtual_ip.as_deref());
-    let hostname = room
-        .and_then(|room| room.hostname.as_deref())
-        .filter(|name| !name.is_empty());
-    let address = room.and_then(|room| {
-        let port = room.game_port?;
-        let address = match room.game_host.as_deref() {
-            Some(host) if host.contains(':') => format!("[{host}]:{port}"),
-            Some(host) => format!("{host}:{port}"),
-            None => port.to_string(),
-        };
-        Some(address)
-    });
-    let nat = state.snapshot.nat.map(super::details::format_nat);
-    let status = if room.is_some() {
-        "已连接"
-    } else if busy {
-        "处理中"
-    } else {
-        "等待连接"
-    };
     let expanded = state.expanded_details == Some(Section::Diagnostics);
+    let room = state.snapshot.room.as_ref();
     let caption = if expanded { "收起诊断" } else { "诊断" };
-    let mut body = panel()
-        .gap(6)
+    let status = match (room, busy) {
+        (Some(_), _) => "已连接",
+        (_, true) => "处理中",
+        _ => "未连接",
+    };
+    let mut body = page_body()
+        .gap(8)
         .child(section_header(
-            "users",
             "当前会话",
             status,
             flat_action(caption, "diagnostics"),
-        ))
-        .child(session_field("虚拟 IP", ip.unwrap_or("连接后显示")))
-        .child(session_field("节点名称", hostname.unwrap_or("尚未连接")))
-        .child(session_field(
-            "Minecraft 地址",
-            address.as_deref().unwrap_or("连接后显示"),
-        ))
-        .child(session_field("NAT", nat.as_deref().unwrap_or("尚未检测")));
+        ));
+    if let Some(room) = room {
+        if let Some(ip) = &room.virtual_ip {
+            body = body.child(session_field("虚拟 IP", ip));
+        }
+        if let Some(name) = room.hostname.as_deref().filter(|name| !name.is_empty()) {
+            body = body.child(session_field("节点名称", name));
+        }
+        if let Some(port) = room.game_port {
+            let (label, value) = match room.game_host.as_deref().filter(|s| !s.is_empty()) {
+                Some(host) if host.contains(':') => ("Minecraft 地址", format!("[{host}]:{port}")),
+                Some(host) => ("Minecraft 地址", format!("{host}:{port}")),
+                None => ("游戏端口", port.to_string()),
+            };
+            body = body.child(session_field(label, &value));
+        }
+    }
+    if let Some(nat) = state.snapshot.nat {
+        body = body.child(session_field("NAT", &details::format_nat(nat)));
+    } else if expanded {
+        body = body.child(session_field("NAT", "尚未检测"));
+    }
     if expanded {
-        body = body
-            .child(View::node(ViewNode::Separator))
-            .child(details::diagnostics(state));
+        body = body.child(details::diagnostics(state));
     }
     body.finish_view()
 }
@@ -260,12 +236,13 @@ fn network_nodes(state: &PageState) -> View {
     let expanded = state.expanded_details == Some(Section::Nodes);
     let caption = if expanded { "收起" } else { "查看" };
     let count = format!("{} 个节点", state.snapshot.peers.len());
-    let mut body = panel().gap(6).child(section_header(
-        "network",
-        "玩家与节点",
-        &count,
-        flat_action(caption, "nodes"),
-    ));
+    let mut body = page_body()
+        .gap(8)
+        .child(section_header(
+            "玩家与节点",
+            &count,
+            flat_action(caption, "nodes"),
+        ));
     if expanded {
         body = body.child(details::nodes(state));
     }
@@ -276,26 +253,12 @@ pub(super) fn page_body() -> Container {
     View::column().full_width().gap(12).padding(0)
 }
 
-fn panel() -> Container {
-    page_body()
-        .gap(10)
-        .padding(12)
-        .corner_radius(8)
-        .background(ThemeToken::Surface)
-}
-
-fn section_header(icon: &str, title: &str, meta: &str, action: View) -> View {
+fn section_header(title: &str, meta: &str, action: View) -> Container {
     row()
         .full_width()
-        .child(
-            row()
-                .full_width()
-                .child(View::node(bmcbl_plugin_api::icon(icon)))
-                .child(text(title, ThemeToken::PrimaryText, true, false))
-                .child(text(meta, ThemeToken::SecondaryText, false, false)),
-        )
+        .child(text(title, ThemeToken::PrimaryText, true, false))
+        .child(detail(meta))
         .child(action)
-        .finish_view()
 }
 
 pub(super) fn flat_action(label: &str, action: &str) -> View {
@@ -313,21 +276,6 @@ fn compact_action(label: &str, action: &str, color: ThemeToken) -> View {
             ..default_style()
         },
     }))
-}
-
-fn heading(icon: &str, title: &str) -> View {
-    row()
-        .child(View::node(bmcbl_plugin_api::icon(icon)))
-        .child(View::title(title))
-        .finish_view()
-}
-
-fn section_title(icon: &str, title: &str) -> View {
-    row()
-        .full_width()
-        .child(View::node(bmcbl_plugin_api::icon(icon)))
-        .child(text(title, ThemeToken::PrimaryText, true, false))
-        .finish_view()
 }
 
 pub(super) fn row() -> Container {
@@ -384,28 +332,14 @@ mod tests {
             .collect()
     }
 
-    fn assert_plain_layout(page: &ViewTree) {
-        for node in &page.nodes {
-            if let ViewNode::Container(container) = node {
-                assert_eq!(container.style.background, None);
-                assert_eq!(container.style.corner_radius, None);
-                assert_eq!(container.style.padding, 0);
-            }
-        }
-    }
-
     fn assert_lobby_sections(page: &ViewTree) {
-        let ViewNode::Container(root) = &page.nodes[page.root as usize] else {
-            panic!("missing lobby layout");
-        };
+        let ViewNode::Container(root) = &page.nodes[page.root as usize] else { panic!("missing lobby") };
         assert_eq!(root.style.direction, LayoutDirection::Column);
-        assert_eq!(root.style.background, None);
-        assert_eq!(root.children.len(), 3);
-        for &child in &root.children {
-            assert!(matches!(
-                &page.nodes[child as usize],
-                ViewNode::Container(panel) if panel.style.background == Some(ThemeToken::Surface)
-            ));
+        assert_eq!(root.children.len(), 2);
+        for (&id, title) in root.children.iter().zip(["房间", "连接详情"]) {
+            let ViewNode::Container(group) = &page.nodes[id as usize] else { panic!("missing group") };
+            assert!(matches!(&page.nodes[group.children[0] as usize], ViewNode::Text(t) if t.text == title));
+            assert!(matches!(&page.nodes[group.children[1] as usize], ViewNode::Container(c) if c.style.background == Some(ThemeToken::Surface)));
         }
     }
 
@@ -440,7 +374,7 @@ mod tests {
     }
 
     #[test]
-    fn lobby_renders_actions_and_details_in_separate_cards() {
+    fn lobby_renders_actions_and_details_in_separate_sections() {
         let mut state = configured();
         let lobby = render(&state);
         assert_lobby_sections(&lobby);
@@ -463,7 +397,7 @@ mod tests {
         );
 
         let settings = crate::settings::Settings::from(&state.config).render(&state.config);
-        assert_plain_layout(&settings);
+        assert!(settings.nodes.iter().any(|n| matches!(n, ViewNode::Text(t) if t.text == "本机设置")));
         assert_eq!(actions(&settings), ["save"]);
         assert!(!actions(&lobby).contains(&"save"));
 
@@ -492,21 +426,11 @@ mod tests {
     }
 
     #[test]
-    fn room_error_is_visible_in_the_first_card_next_to_the_retry_action() {
+    fn room_error_is_visible_next_to_the_retry_action() {
         let mut state = configured();
         state.problem = Some("创建房间失败：未检测到本机局域网世界".into());
         let page = render(&state);
-        let ViewNode::Container(root) = &page.nodes[page.root as usize] else {
-            panic!("missing lobby layout");
-        };
-        let ViewNode::Container(room) = &page.nodes[root.children[0] as usize] else {
-            panic!("missing room card");
-        };
-        assert!(matches!(
-            &page.nodes[room.children[1] as usize],
-            ViewNode::Text(text) if text.style.color == Some(ThemeToken::Danger)
-                && state.problem.as_deref() == Some(text.text.as_str())
-        ));
+        assert!(page.nodes.iter().any(|n| matches!(n, ViewNode::Text(t) if t.style.color == Some(ThemeToken::Danger) && Some(t.text.as_str()) == state.problem.as_deref())));
         assert_eq!(actions(&page)[0], "host");
     }
 }
