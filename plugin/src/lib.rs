@@ -490,7 +490,7 @@ impl PageState {
             "refresh" => self.start(Command::Snapshot)?,
             "settings" => {
                 self.settings = settings::Settings::from(&self.config);
-                open_dialog(settings::PAGE_ID, "联机设置", 500, 452)?;
+                open_dialog(settings::PAGE_ID, "联机设置", 500, 520)?;
             }
             "diagnostics" | "nodes" => {
                 use details::Section::{Diagnostics, Nodes};

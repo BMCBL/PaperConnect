@@ -2,7 +2,7 @@ use bmcbl_plugin_api::ActionEvent;
 use bmcbl_plugin_api::prelude::*;
 
 use super::Config;
-use super::page::{detail, label, page_body, row, text};
+use super::page::{detail, page_body, row, text};
 
 pub(super) const PAGE_ID: &str = "room-settings";
 
@@ -72,16 +72,43 @@ impl Settings {
             Some(Ok(())) => detail("已保存，下次联机时生效。"),
             None => detail("下次联机时生效。"),
         });
-        let field = |caption, input| page_body().gap(6).child(label(caption)).child(input).finish_view();
-        page_body().gap(24)
-            .child(bmcbl_plugin_api::form_group("本机设置", [
-                field("玩家名", View::input(&config.player_name, "留空时自动生成", "player-name")),
-                field("本机游戏端口", View::input(format_port(config.game_port), "留空时自动检测", "game-port")),
-            ]))
-            .child(bmcbl_plugin_api::form_group("网络设置", [
-                field("引导节点", View::input(&config.bootstrap_peers, "留空时使用公共节点", "bootstrap-peers")),
-                View::toggle("禁用 P2P", self.disable_p2p, "disable-p2p"),
-            ]))
+        let field = |caption: &str, input: View| {
+            row()
+                .full_width()
+                .gap(10)
+                .child(text(caption, ThemeToken::PrimaryText, false, false))
+                .child(input)
+                .finish_view()
+        };
+        page_body()
+            .gap(16)
+            .child(bmcbl_plugin_api::form_group(
+                "本机设置",
+                [
+                    field(
+                        "玩家名称",
+                        View::input(&config.player_name, "留空时自动生成", "player-name"),
+                    ),
+                    field(
+                        "游戏端口",
+                        View::input(format_port(config.game_port), "留空时自动检测", "game-port"),
+                    ),
+                ],
+            ))
+            .child(bmcbl_plugin_api::form_group(
+                "网络设置",
+                [
+                    field(
+                        "引导节点",
+                        View::input(
+                            &config.bootstrap_peers,
+                            "留空时使用公共节点",
+                            "bootstrap-peers",
+                        ),
+                    ),
+                    View::toggle("禁用 P2P", self.disable_p2p, "disable-p2p"),
+                ],
+            ))
             .child(actions.child(View::button("保存设置", "save")))
             .finish()
     }

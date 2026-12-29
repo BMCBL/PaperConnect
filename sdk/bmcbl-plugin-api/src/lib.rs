@@ -25,6 +25,8 @@ pub use bmcbl_plugin_macros::{bmcbl_plugin, plugin_metadata};
 
 pub mod app;
 pub mod native;
+pub mod native_component_panel;
+pub use native_component_panel::{NativeComponentPanel, NativeComponentStatus};
 
 /// Reads from the installed plugin package.
 pub mod filesystem {
